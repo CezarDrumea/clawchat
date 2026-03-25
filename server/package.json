@@ -4,10 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx src/gateway/probe.ts",
+    "dev": "tsx src/gateway/index.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/gateway/probe.js",
-    "probe": "node dist/gateway/probe.js"
+    "start": "node dist/gateway/index.js",
+    "probe": "node dist/gateway/index.js"
   },
   "dependencies": {
     "ws": "^8.18.3"

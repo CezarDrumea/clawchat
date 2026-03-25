@@ -43,6 +43,9 @@ services:
         condition: service_healthy
     environment:
       GATEWAY_WS_URL: ws://openclaw-gateway:18789
-      PROBE_RETRY_DELAY_MS: 3000
+      GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?OPENCLAW_GATEWAY_TOKEN is required}
+      GATEWAY_RECONNECT_DELAY_MS: 3000
+    volumes:
+      - ./server/state:/app/state
     init: true
     restart: unless-stopped

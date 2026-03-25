@@ -17,6 +17,8 @@ openclaw/config/*
 !openclaw/config/openclaw.json
 openclaw/workspace/*
 !openclaw/workspace/.gitkeep
+server/state/*
+!server/state/.gitkeep
 
 # Editor directories and files
 .vscode/*
