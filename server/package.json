@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx src/gateway/index.ts",
+    "dev": "tsx src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/gateway/index.js",
+    "start": "node dist/index.js",
     "probe": "node dist/gateway/index.js"
   },
   "dependencies": {

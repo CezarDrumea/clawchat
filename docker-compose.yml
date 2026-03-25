@@ -45,6 +45,10 @@ services:
       GATEWAY_WS_URL: ws://openclaw-gateway:18789
       GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?OPENCLAW_GATEWAY_TOKEN is required}
       GATEWAY_RECONNECT_DELAY_MS: 3000
+      SERVER_PORT: ${SERVER_PORT:-3001}
+      DEFAULT_SESSION_KEY: ${DEFAULT_SESSION_KEY:-main}
+    ports:
+      - "${SERVER_PORT:-3001}:3001"
     volumes:
       - ./server/state:/app/state
     init: true

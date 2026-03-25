@@ -10,6 +10,8 @@ const DEFAULT_GATEWAY_DEVICE_FAMILY = 'docker'
 const DEFAULT_GATEWAY_ROLE = 'operator'
 const DEFAULT_GATEWAY_SCOPES = ['operator.read', 'operator.write']
 const DEFAULT_LOCALE = 'en-US'
+const DEFAULT_SERVER_PORT = 3001
+const DEFAULT_SESSION_KEY = 'main'
 
 export interface GatewayClientMetadata {
   id: string
@@ -30,6 +32,11 @@ export interface GatewayConfig {
   locale: string
   userAgent: string
   client: GatewayClientMetadata
+}
+
+export interface ServerConfig {
+  defaultSessionKey: string
+  port: number
 }
 
 export function readGatewayConfig(
@@ -65,6 +72,16 @@ export function readGatewayConfig(
     userAgent:
       env.GATEWAY_USER_AGENT?.trim() || `clawchat-server/${client.version}`,
     client,
+  }
+}
+
+export function readServerConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): ServerConfig {
+  return {
+    defaultSessionKey:
+      env.DEFAULT_SESSION_KEY?.trim() || DEFAULT_SESSION_KEY,
+    port: parsePositiveInt(env.SERVER_PORT, DEFAULT_SERVER_PORT),
   }
 }
 

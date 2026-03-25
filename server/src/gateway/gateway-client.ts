@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 
 import WebSocket, { type RawData } from 'ws'
 
@@ -54,6 +55,12 @@ interface PendingRequest {
   timeout: NodeJS.Timeout
 }
 
+interface PendingReadyWaiter {
+  reject: (error: Error) => void
+  resolve: () => void
+  timeout: NodeJS.Timeout
+}
+
 interface ConnectRequestParams {
   auth: {
     deviceToken?: string
@@ -99,9 +106,11 @@ export class GatewayResponseError extends Error {
   }
 }
 
-export class GatewayClient {
+export class GatewayClient extends EventEmitter {
   private readonly pendingRequests = new Map<string, PendingRequest>()
+  private readonly readyWaiters = new Set<PendingReadyWaiter>()
   private readonly stateStore: GatewayClientStateStore
+  private connected = false
   private connectInFlight = false
   private nextReconnectDelayMs: number | undefined
   private reconnectTimer: NodeJS.Timeout | undefined
@@ -111,6 +120,7 @@ export class GatewayClient {
   private state!: GatewayClientState
 
   constructor(private readonly config: GatewayConfig) {
+    super()
     this.stateStore = new GatewayClientStateStore(config.stateFilePath)
   }
 
@@ -142,12 +152,14 @@ export class GatewayClient {
 
   stop(): void {
     this.shuttingDown = true
+    this.markDisconnected()
 
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = undefined
     }
 
+    this.rejectReadyWaiters(new Error('Gateway client stopped'))
     this.rejectPendingRequests(new Error('Gateway client stopped'))
 
     if (this.socket && this.socket.readyState <= WebSocket.OPEN) {
@@ -156,12 +168,23 @@ export class GatewayClient {
     }
   }
 
+  isConnected(): boolean {
+    return this.connected
+  }
+
+  async request<T>(method: string, params: unknown): Promise<T> {
+    await this.waitUntilConnected()
+    const payload = await this.sendRequest(method, params)
+    return payload as T
+  }
+
   private connect(): void {
     if (this.shuttingDown) {
       return
     }
 
     log('transport', `Connecting to ${this.config.gatewayWsUrl}`)
+    this.emit('gateway:connecting')
     const socket = new WebSocket(this.config.gatewayWsUrl)
     this.socket = socket
     this.connectInFlight = false
@@ -186,6 +209,7 @@ export class GatewayClient {
       this.rejectPendingRequests(
         new Error(`WebSocket closed with code ${code}: ${reason}`),
       )
+      this.markDisconnected()
 
       if (this.socket === socket) {
         this.socket = undefined
@@ -263,6 +287,9 @@ export class GatewayClient {
     if (frame.event !== 'tick' && frame.event !== 'heartbeat') {
       log('inbound', `event:${frame.event}`)
     }
+
+    this.emit('gateway:event', frame)
+    this.emit(`gateway:event:${frame.event}`, frame.payload)
   }
 
   private handleResponse(frame: GatewayResponseFrame): void {
@@ -307,6 +334,7 @@ export class GatewayClient {
 
     this.signatureVersion = signatureVersion
     this.state = await this.stateStore.saveDeviceAuth(payload.auth ?? this.state.auth)
+    this.markConnected()
 
     log(
       'client',
@@ -381,6 +409,10 @@ export class GatewayClient {
       params,
     })
 
+    if (method !== 'connect') {
+      log('outbound', `req:${method} ${id}`)
+    }
+
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pendingRequests.delete(id)
@@ -453,6 +485,70 @@ export class GatewayClient {
       clearTimeout(pending.timeout)
       pending.reject(error)
       this.pendingRequests.delete(id)
+    }
+  }
+
+  private waitUntilConnected(): Promise<void> {
+    if (this.connected) {
+      return Promise.resolve()
+    }
+
+    return new Promise((resolve, reject) => {
+      let waiter: PendingReadyWaiter | undefined
+
+      const timeout = setTimeout(() => {
+        if (!waiter) {
+          return
+        }
+
+        this.readyWaiters.delete(waiter)
+        reject(new Error('Timed out waiting for Gateway connection'))
+      }, this.config.requestTimeoutMs)
+
+      waiter = {
+        reject: (error) => {
+          clearTimeout(timeout)
+          reject(error)
+        },
+        resolve: () => {
+          clearTimeout(timeout)
+          resolve()
+        },
+        timeout,
+      }
+
+      this.readyWaiters.add(waiter)
+    })
+  }
+
+  private markConnected(): void {
+    this.connected = true
+    this.resolveReadyWaiters()
+    this.emit('gateway:ready')
+  }
+
+  private markDisconnected(): void {
+    if (!this.connected) {
+      return
+    }
+
+    this.connected = false
+    this.emit('gateway:disconnected')
+  }
+
+  private resolveReadyWaiters(): void {
+    for (const waiter of this.readyWaiters) {
+      clearTimeout(waiter.timeout)
+      waiter.resolve()
+      this.readyWaiters.delete(waiter)
+    }
+  }
+
+  private rejectReadyWaiters(error: Error): void {
+    for (const waiter of this.readyWaiters) {
+      clearTimeout(waiter.timeout)
+      waiter.reject(error)
+      this.readyWaiters.delete(waiter)
     }
   }
 }
