@@ -8,6 +8,12 @@ It uses:
 - a backend that owns Gateway pairing, auth, history, abort, and SSE fanout
 - a frontend chat UI that talks only to the backend
 
+## Documentation
+
+- Setup and run guide: [README.md](./README.md)
+- Repo change history: [CHANGELOG.md](./CHANGELOG.md)
+- Architecture decisions and trade-offs: [docs/architecture.md](./docs/architecture.md)
+
 ## Stack
 
 - `openclaw-gateway`: official OpenClaw image
@@ -39,6 +45,8 @@ Generate the gateway token with:
 ```bash
 openssl rand -hex 32
 ```
+
+3. Keep the generated token and API key only in your local `.env`. They are referenced by Docker Compose but should not be committed.
 
 ## Run
 
@@ -105,16 +113,10 @@ The Vite dev server runs on `http://localhost:5173`.
 
 ## Architecture Decisions
 
-- Backend owns Gateway auth:
-  browser clients never hold Gateway tokens, device identity, or pairing state
-- SSE to the browser:
-  the browser gets a simple streaming transport without speaking the raw Gateway protocol
-- OpenClaw is the source of truth for history:
-  reload uses `chat.history` instead of custom persistence in the app
-- `runId` maps live execution and `sessionKey` maps transcript scope:
-  the backend aggregates deltas by `runId` and publishes them into the browser session stream
-- Official OpenClaw image, not a local fork:
-  this keeps the repo focused on the assessment app rather than re-implementing or vendoring OpenClaw
+- The short version:
+  backend owns Gateway auth, the browser consumes SSE, OpenClaw remains the source of truth for history, and attachments are workspace-backed instead of native multimodal payloads.
+- Full write-up:
+  see [docs/architecture.md](./docs/architecture.md)
 
 ## Troubleshooting
 
