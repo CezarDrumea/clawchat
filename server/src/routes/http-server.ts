@@ -78,12 +78,9 @@ async function handleRequest(
 
       connection.send('snapshot', options.chatService.getSessionSnapshot(sessionKey))
 
-      const close = () => {
+      response.on('close', () => {
         connection.close()
-      }
-
-      request.on('close', close)
-      response.on('close', close)
+      })
       return
     }
 

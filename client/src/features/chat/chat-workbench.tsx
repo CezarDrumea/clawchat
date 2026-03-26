@@ -153,7 +153,7 @@ export function ChatWorkbench() {
 
       stream.close()
     }
-  }, [applyDelta, applySnapshot, applyStarted, applyTerminal])
+  }, [])
 
   useEffect(() => {
     const transcript = transcriptRef.current

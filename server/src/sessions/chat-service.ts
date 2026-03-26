@@ -36,6 +36,7 @@ type ChatSendStatus = 'in_flight' | 'ok' | 'started'
 
 interface ActiveRun {
   assistantMessageId: string
+  lastState?: ChatEventPayload['state']
   lastSnapshot: string
   seq: number
   text: string
@@ -62,6 +63,7 @@ interface SessionState {
 }
 
 export class ChatService {
+  private readonly sessionKeyByRunId = new Map<string, string>()
   private readonly sessions = new Map<string, SessionState>()
 
   constructor(
@@ -117,10 +119,12 @@ export class ChatService {
     session.messages.push(userMessage, assistantMessage)
     session.activeRuns.set(ack.runId, {
       assistantMessageId: assistantMessage.id,
+      lastState: undefined,
       lastSnapshot: '',
       seq: -1,
       text: '',
     })
+    this.sessionKeyByRunId.set(ack.runId, sessionKey)
 
     const payload: SendMessageResult = {
       assistantMessage,
@@ -140,14 +144,20 @@ export class ChatService {
       return
     }
 
-    const session = this.ensureSession(payload.sessionKey)
-    const run = this.ensureRun(session, payload)
+    const sessionKey = this.resolveSessionKey(payload.sessionKey, payload.runId)
+    const session = this.ensureSession(sessionKey)
+    const run = this.ensureRun(session, payload, sessionKey)
 
-    if (payload.seq <= run.seq) {
+    if (payload.seq < run.seq) {
+      return
+    }
+
+    if (payload.seq === run.seq && payload.state === run.lastState) {
       return
     }
 
     run.seq = payload.seq
+    run.lastState = payload.state
 
     const assistantMessage = session.messages.find(
       (message) => message.id === run.assistantMessageId,
@@ -170,11 +180,11 @@ export class ChatService {
         }
 
         assistantMessage.status = 'streaming'
-        this.streamBroker.publish(payload.sessionKey, 'assistant.delta', {
+        this.streamBroker.publish(sessionKey, 'assistant.delta', {
           delta: textUpdate.delta,
           messageId: assistantMessage.id,
           runId: payload.runId,
-          sessionKey: payload.sessionKey,
+          sessionKey,
           text: assistantMessage.text,
         } satisfies AssistantDeltaEvent)
         return
@@ -183,10 +193,11 @@ export class ChatService {
       case 'final': {
         assistantMessage.status = 'complete'
         session.activeRuns.delete(payload.runId)
-        this.streamBroker.publish(payload.sessionKey, 'assistant.final', {
+        this.sessionKeyByRunId.delete(payload.runId)
+        this.streamBroker.publish(sessionKey, 'assistant.final', {
           messageId: assistantMessage.id,
           runId: payload.runId,
-          sessionKey: payload.sessionKey,
+          sessionKey,
           stopReason: payload.stopReason,
           text: assistantMessage.text,
         } satisfies AssistantFinalEvent)
@@ -196,10 +207,11 @@ export class ChatService {
       case 'aborted': {
         assistantMessage.status = 'aborted'
         session.activeRuns.delete(payload.runId)
-        this.streamBroker.publish(payload.sessionKey, 'assistant.aborted', {
+        this.sessionKeyByRunId.delete(payload.runId)
+        this.streamBroker.publish(sessionKey, 'assistant.aborted', {
           messageId: assistantMessage.id,
           runId: payload.runId,
-          sessionKey: payload.sessionKey,
+          sessionKey,
           stopReason: payload.stopReason,
           text: assistantMessage.text,
         } satisfies AssistantAbortedEvent)
@@ -209,18 +221,23 @@ export class ChatService {
       case 'error': {
         assistantMessage.status = 'error'
         session.activeRuns.delete(payload.runId)
-        this.streamBroker.publish(payload.sessionKey, 'assistant.error', {
+        this.sessionKeyByRunId.delete(payload.runId)
+        this.streamBroker.publish(sessionKey, 'assistant.error', {
           errorMessage: payload.errorMessage ?? 'The run failed before completion.',
           messageId: assistantMessage.id,
           runId: payload.runId,
-          sessionKey: payload.sessionKey,
+          sessionKey,
           text: assistantMessage.text,
         } satisfies AssistantErrorEvent)
       }
     }
   }
 
-  private ensureRun(session: SessionState, payload: ChatEventPayload): ActiveRun {
+  private ensureRun(
+    session: SessionState,
+    payload: ChatEventPayload,
+    sessionKey: string,
+  ): ActiveRun {
     const existingRun = session.activeRuns.get(payload.runId)
 
     if (existingRun) {
@@ -237,16 +254,18 @@ export class ChatService {
 
     const nextRun: ActiveRun = {
       assistantMessageId: assistantMessage.id,
+      lastState: undefined,
       lastSnapshot: '',
       seq: -1,
       text: '',
     }
     session.activeRuns.set(payload.runId, nextRun)
+    this.sessionKeyByRunId.set(payload.runId, sessionKey)
 
-    this.streamBroker.publish(payload.sessionKey, 'assistant.started', {
+    this.streamBroker.publish(sessionKey, 'assistant.started', {
       assistantMessage,
       runId: payload.runId,
-      sessionKey: payload.sessionKey,
+      sessionKey,
       status: 'started',
     } satisfies AssistantStartedEvent)
 
@@ -271,6 +290,19 @@ export class ChatService {
   private normalizeSessionKey(sessionKey: string | undefined): string {
     const normalized = sessionKey?.trim()
     return normalized || this.defaultSessionKey
+  }
+
+  private resolveSessionKey(
+    gatewaySessionKey: string,
+    runId: string,
+  ): string {
+    const mappedSessionKey = this.sessionKeyByRunId.get(runId)
+
+    if (mappedSessionKey) {
+      return mappedSessionKey
+    }
+
+    return stripAgentPrefix(gatewaySessionKey)
   }
 }
 
@@ -496,4 +528,9 @@ const IGNORED_MESSAGE_KEYS = new Set([
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function stripAgentPrefix(sessionKey: string): string {
+  const match = /^agent:[^:]+:(.+)$/.exec(sessionKey)
+  return match?.[1] ?? sessionKey
 }
