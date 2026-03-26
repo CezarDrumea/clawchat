@@ -1,4 +1,7 @@
-import type { SendChatMessageResponse } from '../../features/chat/types.ts'
+import type {
+  AbortChatResponse,
+  SendChatMessageResponse,
+} from '../../features/chat/types.ts'
 
 export async function sendChatMessage(input: {
   sessionKey: string
@@ -34,4 +37,37 @@ export async function sendChatMessage(input: {
   }
 
   return payload as SendChatMessageResponse
+}
+
+export async function abortChatSession(input: {
+  sessionKey: string
+}): Promise<AbortChatResponse> {
+  const response = await fetch('/api/chat/abort', {
+    body: JSON.stringify(input),
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    method: 'POST',
+  })
+
+  const payload = (await response.json()) as {
+    error?: {
+      code?: string
+      message: string
+    }
+  } & Partial<AbortChatResponse>
+
+  if (!response.ok) {
+    throw new Error(payload.error?.message ?? 'Abort failed')
+  }
+
+  if (
+    !Array.isArray(payload.runIds) ||
+    typeof payload.sessionKey !== 'string' ||
+    (payload.status !== 'idle' && payload.status !== 'requested')
+  ) {
+    throw new Error('Server returned an invalid abort response')
+  }
+
+  return payload as AbortChatResponse
 }

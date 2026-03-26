@@ -61,12 +61,13 @@ async function handleRequest(
   response: ServerResponse,
 ): Promise<void> {
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
+  const runLogsMatch = /^\/api\/chat\/runs\/([^/]+)\/logs$/.exec(url.pathname)
 
   try {
     if (request.method === 'GET' && url.pathname === '/healthz') {
       writeJson(response, 200, {
         ok: true,
-        ...options.chatService.getSessionSnapshot(options.defaultSessionKey),
+        ...(await options.chatService.getSessionSnapshot(options.defaultSessionKey)),
       })
       return
     }
@@ -74,9 +75,10 @@ async function handleRequest(
     if (request.method === 'GET' && url.pathname === '/api/chat/stream') {
       const sessionKey =
         url.searchParams.get('sessionKey')?.trim() || options.defaultSessionKey
+      const snapshot = await options.chatService.getSessionSnapshot(sessionKey)
       const connection = options.streamBroker.openStream(sessionKey, response)
 
-      connection.send('snapshot', options.chatService.getSessionSnapshot(sessionKey))
+      connection.send('snapshot', snapshot)
 
       response.on('close', () => {
         connection.close()
@@ -105,6 +107,38 @@ async function handleRequest(
       })
 
       writeJson(response, 202, result)
+      return
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/chat/abort') {
+      const body = await readJsonBody(request)
+      const sessionKey =
+        getString(body.sessionKey)?.trim() || options.defaultSessionKey
+      const result = await options.chatService.abortSession({
+        sessionKey,
+      })
+
+      writeJson(response, 202, result)
+      return
+    }
+
+    if (request.method === 'GET' && runLogsMatch) {
+      const runId = decodeURIComponent(runLogsMatch[1] ?? '').trim()
+
+      if (!runId) {
+        writeJson(response, 400, {
+          error: {
+            message: 'runId is required',
+          },
+        })
+        return
+      }
+
+      writeJson(
+        response,
+        200,
+        options.chatService.getRunLogs(runId, readPositiveInt(url.searchParams.get('limit'))),
+      )
       return
     }
 
@@ -172,6 +206,15 @@ function writeJson(
 
 function getString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
+}
+
+function readPositiveInt(value: string | null): number | undefined {
+  if (!value) {
+    return undefined
+  }
+
+  const parsed = Number.parseInt(value, 10)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
 function isBadRequestError(error: unknown): boolean {

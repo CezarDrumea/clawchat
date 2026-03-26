@@ -2,11 +2,15 @@ import {
   startTransition,
   useEffect,
   useEffectEvent,
+  useDeferredValue,
   useRef,
   useState,
 } from 'react'
 
-import { sendChatMessage } from '../../lib/api/chat.ts'
+import {
+  abortChatSession,
+  sendChatMessage,
+} from '../../lib/api/chat.ts'
 import type {
   AssistantAbortedEvent,
   AssistantDeltaEvent,
@@ -28,14 +32,19 @@ const STARTER_PROMPTS = [
 export function ChatWorkbench() {
   const [connectionState, setConnectionState] =
     useState<ChatConnectionState>('connecting')
+  const [activeRunIds, setActiveRunIds] = useState<string[]>([])
   const [draft, setDraft] = useState('')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [isAborting, setIsAborting] = useState(false)
   const [isSending, setIsSending] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const deferredMessages = useDeferredValue(messages)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
+  const hasActiveRun = activeRunIds.length > 0
 
   const applySnapshot = useEffectEvent((snapshot: ChatSnapshot) => {
     startTransition(() => {
+      setActiveRunIds(snapshot.activeRunIds)
       setConnectionState(snapshot.gatewayConnected ? 'live' : 'offline')
       setMessages(snapshot.messages)
     })
@@ -43,6 +52,11 @@ export function ChatWorkbench() {
 
   const applyStarted = useEffectEvent((event: AssistantStartedEvent) => {
     startTransition(() => {
+      setActiveRunIds((currentRunIds) =>
+        currentRunIds.includes(event.runId)
+          ? currentRunIds
+          : [...currentRunIds, event.runId],
+      )
       setMessages((currentMessages) =>
         mergeMessages(currentMessages, [
           ...(event.userMessage ? [event.userMessage] : []),
@@ -78,6 +92,9 @@ export function ChatWorkbench() {
       status: ChatMessage['status'],
     ) => {
       startTransition(() => {
+        setActiveRunIds((currentRunIds) =>
+          currentRunIds.filter((runId) => runId !== event.runId),
+        )
         setMessages((currentMessages) =>
           currentMessages.map((message) =>
             message.id === event.messageId || message.runId === event.runId
@@ -166,14 +183,14 @@ export function ChatWorkbench() {
       behavior: 'smooth',
       top: transcript.scrollHeight,
     })
-  }, [messages])
+  }, [deferredMessages])
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
     const text = draft.trim()
 
-    if (!text || isSending) {
+    if (!text || isSending || hasActiveRun) {
       return
     }
 
@@ -188,6 +205,11 @@ export function ChatWorkbench() {
       })
 
       startTransition(() => {
+        setActiveRunIds((currentRunIds) =>
+          currentRunIds.includes(response.runId)
+            ? currentRunIds
+            : [...currentRunIds, response.runId],
+        )
         setMessages((currentMessages) =>
           mergeMessages(currentMessages, [
             response.userMessage,
@@ -202,6 +224,27 @@ export function ChatWorkbench() {
       )
     } finally {
       setIsSending(false)
+    }
+  }
+
+  async function handleAbort() {
+    if (!hasActiveRun || isAborting) {
+      return
+    }
+
+    setIsAborting(true)
+    setErrorMessage(null)
+
+    try {
+      await abortChatSession({
+        sessionKey: SESSION_KEY,
+      })
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : 'Abort failed',
+      )
+    } finally {
+      setIsAborting(false)
     }
   }
 
@@ -277,11 +320,26 @@ export function ChatWorkbench() {
         />
         <div className="composer-footer">
           <p className="composer-hint">
-            Streaming stays live while the run is active.
+            {hasActiveRun
+              ? 'A run is active. Stop it before sending the next message.'
+              : 'Streaming stays live while the run is active.'}
           </p>
-          <button type="submit" disabled={isSending || !draft.trim()}>
-            {isSending ? 'Dispatching…' : 'Send message'}
-          </button>
+          <div className="composer-actions">
+            <button
+              type="button"
+              className="stop-button"
+              disabled={!hasActiveRun || isAborting}
+              onClick={handleAbort}
+            >
+              {isAborting ? 'Stopping…' : 'Stop run'}
+            </button>
+            <button
+              type="submit"
+              disabled={isSending || isAborting || hasActiveRun || !draft.trim()}
+            >
+              {isSending ? 'Dispatching…' : 'Send message'}
+            </button>
+          </div>
         </div>
         {errorMessage ? <p className="error-banner">{errorMessage}</p> : null}
       </form>

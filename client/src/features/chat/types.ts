@@ -12,9 +12,16 @@ export interface ChatMessage {
 }
 
 export interface ChatSnapshot {
+  activeRunIds: string[]
   gatewayConnected: boolean
   messages: ChatMessage[]
   sessionKey: string
+}
+
+export interface AbortChatResponse {
+  runIds: string[]
+  sessionKey: string
+  status: 'idle' | 'requested'
 }
 
 export interface SendChatMessageResponse {

@@ -220,6 +220,11 @@
   gap: 12px;
 }
 
+.composer-actions {
+  display: flex;
+  gap: 10px;
+}
+
 .composer-hint {
   color: var(--ink-soft);
 }
@@ -229,6 +234,12 @@
   background: linear-gradient(135deg, #b5572f, #8a3820);
   color: #fff7ef;
   border-color: transparent;
+}
+
+.composer .stop-button {
+  background: transparent;
+  color: var(--ink);
+  border-color: rgba(71, 52, 23, 0.16);
 }
 
 .composer button:disabled {
@@ -282,6 +293,11 @@
   .composer-footer {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .composer-actions {
+    width: 100%;
+    flex-direction: column-reverse;
   }
 
   .composer button {

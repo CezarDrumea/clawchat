@@ -8,6 +8,10 @@ import { StreamBroker } from '../sse/stream-broker.js'
 
 export type ChatMessageRole = 'assistant' | 'user'
 export type ChatMessageStatus = 'aborted' | 'complete' | 'error' | 'streaming'
+type ChatSendStatus = 'in_flight' | 'ok' | 'started'
+
+const MAX_RUN_LOG_ENTRIES = 40
+const SECRET_KEY_PATTERN = /(authorization|secret|signature|token|api[-_]?key)/i
 
 export interface ChatMessage {
   createdAt: string
@@ -19,8 +23,23 @@ export interface ChatMessage {
 }
 
 export interface ChatSnapshot {
+  activeRunIds: string[]
   gatewayConnected: boolean
   messages: ChatMessage[]
+  sessionKey: string
+}
+
+export interface AbortSessionResult {
+  runIds: string[]
+  sessionKey: string
+  status: 'idle' | 'requested'
+}
+
+export interface RunLogEntry {
+  capturedAt: string
+  event: string
+  payload: unknown
+  runId: string
   sessionKey: string
 }
 
@@ -32,14 +51,29 @@ export interface SendMessageResult {
   userMessage: ChatMessage
 }
 
-type ChatSendStatus = 'in_flight' | 'ok' | 'started'
-
 interface ActiveRun {
   assistantMessageId: string
   lastState?: ChatEventPayload['state']
   lastSnapshot: string
   seq: number
   text: string
+}
+
+interface ChatHistoryMessage {
+  __openclaw?: {
+    id?: string
+    seq?: number
+  }
+  content?: unknown
+  role?: string
+  stopReason?: string
+  timestamp?: number
+}
+
+interface ChatHistoryResponse {
+  messages: ChatHistoryMessage[]
+  sessionId?: string
+  sessionKey: string
 }
 
 interface ChatEventPayload {
@@ -59,10 +93,13 @@ interface ChatSendAck {
 
 interface SessionState {
   activeRuns: Map<string, ActiveRun>
+  historyLoaded: boolean
+  historyPromise?: Promise<void>
   messages: ChatMessage[]
 }
 
 export class ChatService {
+  private readonly runLogs = new Map<string, RunLogEntry[]>()
   private readonly sessionKeyByRunId = new Map<string, string>()
   private readonly sessions = new Map<string, SessionState>()
 
@@ -74,20 +111,36 @@ export class ChatService {
 
   start(): void {
     this.gatewayClient.on('gateway:event:chat', this.handleChatEvent)
+    this.gatewayClient.on('gateway:event', this.handleGatewayFrame)
   }
 
   stop(): void {
     this.gatewayClient.off('gateway:event:chat', this.handleChatEvent)
+    this.gatewayClient.off('gateway:event', this.handleGatewayFrame)
   }
 
-  getSessionSnapshot(sessionKey: string | undefined): ChatSnapshot {
+  async getSessionSnapshot(sessionKey: string | undefined): Promise<ChatSnapshot> {
     const normalizedSessionKey = this.normalizeSessionKey(sessionKey)
-    const session = this.ensureSession(normalizedSessionKey)
+    const session = await this.ensureSessionHydrated(normalizedSessionKey)
 
     return {
+      activeRunIds: [...session.activeRuns.keys()],
       gatewayConnected: this.gatewayClient.isConnected(),
       messages: session.messages.map((message) => ({ ...message })),
       sessionKey: normalizedSessionKey,
+    }
+  }
+
+  getRunLogs(
+    runId: string,
+    limit = MAX_RUN_LOG_ENTRIES,
+  ): {
+    logs: RunLogEntry[]
+    runId: string
+  } {
+    return {
+      logs: [...(this.runLogs.get(runId) ?? [])].slice(-limit),
+      runId,
     }
   }
 
@@ -102,6 +155,7 @@ export class ChatService {
       throw new Error('Message text is required')
     }
 
+    const session = await this.ensureSessionHydrated(sessionKey)
     const ack = await this.gatewayClient.request<ChatSendAck>('chat.send', {
       idempotencyKey: randomUUID(),
       message: text,
@@ -112,11 +166,10 @@ export class ChatService {
       throw new Error('Gateway returned an invalid chat.send response')
     }
 
-    const session = this.ensureSession(sessionKey)
     const userMessage = createMessage('user', 'complete', text)
     const assistantMessage = createMessage('assistant', 'streaming', '', ack.runId)
 
-    session.messages.push(userMessage, assistantMessage)
+    session.messages = mergeMessages(session.messages, [userMessage, assistantMessage])
     session.activeRuns.set(ack.runId, {
       assistantMessageId: assistantMessage.id,
       lastState: undefined,
@@ -137,6 +190,32 @@ export class ChatService {
     this.streamBroker.publish(sessionKey, 'assistant.started', payload)
 
     return payload
+  }
+
+  async abortSession(input: {
+    sessionKey?: string
+  }): Promise<AbortSessionResult> {
+    const sessionKey = this.normalizeSessionKey(input.sessionKey)
+    const session = await this.ensureSessionHydrated(sessionKey)
+    const runIds = [...session.activeRuns.keys()]
+
+    if (runIds.length === 0) {
+      return {
+        runIds: [],
+        sessionKey,
+        status: 'idle',
+      }
+    }
+
+    await this.gatewayClient.request('chat.abort', {
+      sessionKey,
+    })
+
+    return {
+      runIds,
+      sessionKey,
+      status: 'requested',
+    }
   }
 
   private readonly handleChatEvent = (payload: unknown): void => {
@@ -233,6 +312,55 @@ export class ChatService {
     }
   }
 
+  private readonly handleGatewayFrame = (frame: unknown): void => {
+    if (!isGatewayEventFrame(frame)) {
+      return
+    }
+
+    const runId = resolveRunId(frame.payload)
+
+    if (!runId) {
+      return
+    }
+
+    const sessionKey = resolveFrameSessionKey(
+      frame.payload,
+      runId,
+      this.sessionKeyByRunId,
+    )
+    const entries = this.runLogs.get(runId) ?? []
+    entries.push({
+      capturedAt: new Date().toISOString(),
+      event: frame.event,
+      payload: redactSecrets(frame.payload),
+      runId,
+      sessionKey,
+    })
+
+    if (entries.length > MAX_RUN_LOG_ENTRIES) {
+      entries.splice(0, entries.length - MAX_RUN_LOG_ENTRIES)
+    }
+
+    this.runLogs.set(runId, entries)
+  }
+
+  private async ensureSessionHydrated(sessionKey: string): Promise<SessionState> {
+    const session = this.ensureSession(sessionKey)
+
+    if (session.historyLoaded) {
+      return session
+    }
+
+    if (!session.historyPromise) {
+      session.historyPromise = this.loadSessionHistory(sessionKey, session).finally(() => {
+        session.historyPromise = undefined
+      })
+    }
+
+    await session.historyPromise
+    return session
+  }
+
   private ensureRun(
     session: SessionState,
     payload: ChatEventPayload,
@@ -250,7 +378,7 @@ export class ChatService {
       '',
       payload.runId,
     )
-    session.messages.push(assistantMessage)
+    session.messages = mergeMessages(session.messages, [assistantMessage])
 
     const nextRun: ActiveRun = {
       assistantMessageId: assistantMessage.id,
@@ -281,10 +409,31 @@ export class ChatService {
 
     const nextSession: SessionState = {
       activeRuns: new Map(),
+      historyLoaded: false,
       messages: [],
     }
     this.sessions.set(sessionKey, nextSession)
     return nextSession
+  }
+
+  private async loadSessionHistory(
+    sessionKey: string,
+    session: SessionState,
+  ): Promise<void> {
+    const payload = await this.gatewayClient.request<ChatHistoryResponse>('chat.history', {
+      sessionKey,
+    })
+
+    if (!isChatHistoryResponse(payload)) {
+      throw new Error('Gateway returned an invalid chat.history response')
+    }
+
+    const historyMessages = payload.messages
+      .map((message) => normalizeHistoryMessage(message, payload.sessionKey))
+      .filter((message): message is ChatMessage => Boolean(message))
+
+    session.messages = mergeMessages(session.messages, historyMessages)
+    session.historyLoaded = true
   }
 
   private normalizeSessionKey(sessionKey: string | undefined): string {
@@ -384,6 +533,29 @@ function createMessage(
   }
 }
 
+function mergeMessages(
+  currentMessages: ChatMessage[],
+  nextMessages: ChatMessage[],
+): ChatMessage[] {
+  const merged = [...currentMessages]
+
+  for (const nextMessage of nextMessages) {
+    const existingIndex = merged.findIndex((message) => message.id === nextMessage.id)
+
+    if (existingIndex >= 0) {
+      merged[existingIndex] = {
+        ...merged[existingIndex],
+        ...nextMessage,
+      }
+      continue
+    }
+
+    merged.push(nextMessage)
+  }
+
+  return merged.sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+}
+
 function mergeRunText(
   run: ActiveRun,
   candidateText: string,
@@ -443,6 +615,17 @@ function isChatSendAck(value: unknown): value is ChatSendAck {
   )
 }
 
+function isChatHistoryResponse(value: unknown): value is ChatHistoryResponse {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      'sessionKey' in value &&
+      typeof value.sessionKey === 'string' &&
+      'messages' in value &&
+      Array.isArray(value.messages),
+  )
+}
+
 function isChatEventPayload(value: unknown): value is ChatEventPayload {
   return Boolean(
     value &&
@@ -467,10 +650,14 @@ function extractMessageText(message: unknown): string {
   }
 
   if (Array.isArray(message)) {
-    return message.map(extractMessageText).join('')
+    return message.map(extractMessageText).filter(Boolean).join('')
   }
 
   if (!isRecord(message)) {
+    return ''
+  }
+
+  if (message.type === 'thinking') {
     return ''
   }
 
@@ -521,6 +708,7 @@ const IGNORED_MESSAGE_KEYS = new Set([
   'role',
   'seq',
   'status',
+  'thinking',
   'timestamp',
   'type',
   'usage',
@@ -530,7 +718,111 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+function isGatewayEventFrame(
+  value: unknown,
+): value is {
+  event: string
+  payload?: unknown
+} {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      'event' in value &&
+      typeof value.event === 'string',
+  )
+}
+
 function stripAgentPrefix(sessionKey: string): string {
   const match = /^agent:[^:]+:(.+)$/.exec(sessionKey)
   return match?.[1] ?? sessionKey
+}
+
+function normalizeHistoryMessage(
+  message: ChatHistoryMessage,
+  sessionKey: string,
+): ChatMessage | null {
+  const role = message.role === 'assistant' || message.role === 'user' ? message.role : null
+
+  if (!role) {
+    return null
+  }
+
+  const text = extractMessageText(message.content)
+
+  if (!text) {
+    return null
+  }
+
+  return {
+    createdAt: new Date(message.timestamp ?? Date.now()).toISOString(),
+    id: resolveHistoryMessageId(message, sessionKey),
+    role,
+    status: message.stopReason === 'abort' ? 'aborted' : 'complete',
+    text,
+  }
+}
+
+function resolveHistoryMessageId(
+  message: ChatHistoryMessage,
+  sessionKey: string,
+): string {
+  const openclawId = message.__openclaw?.id?.trim()
+
+  if (openclawId) {
+    return `history:${openclawId}`
+  }
+
+  const openclawSeq = message.__openclaw?.seq
+
+  if (typeof openclawSeq === 'number') {
+    return `history:${sessionKey}:${openclawSeq}`
+  }
+
+  return `history:${sessionKey}:${message.timestamp ?? randomUUID()}`
+}
+
+function resolveRunId(payload: unknown): string | null {
+  if (!isRecord(payload) || typeof payload.runId !== 'string' || payload.runId.length === 0) {
+    return null
+  }
+
+  return payload.runId
+}
+
+function resolveFrameSessionKey(
+  payload: unknown,
+  runId: string,
+  sessionKeyByRunId: Map<string, string>,
+): string {
+  const mappedSessionKey = sessionKeyByRunId.get(runId)
+
+  if (mappedSessionKey) {
+    return mappedSessionKey
+  }
+
+  if (isRecord(payload) && typeof payload.sessionKey === 'string') {
+    return stripAgentPrefix(payload.sessionKey)
+  }
+
+  return 'unknown'
+}
+
+function redactSecrets(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSecrets(item))
+  }
+
+  if (!isRecord(value)) {
+    return value
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entryValue]) => {
+      if (SECRET_KEY_PATTERN.test(key)) {
+        return [key, '[redacted]']
+      }
+
+      return [key, redactSecrets(entryValue)]
+    }),
+  )
 }
