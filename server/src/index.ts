@@ -3,6 +3,7 @@ import { OpenClawConfigService } from './config/openclaw-config.js'
 import { GatewayClient } from './gateway/gateway-client.js'
 import { startHttpServer } from './routes/http-server.js'
 import { ChatService } from './sessions/chat-service.js'
+import { SessionAttachmentStore } from './sessions/session-attachment-store.js'
 import { StreamBroker } from './sse/stream-broker.js'
 
 async function main(): Promise<void> {
@@ -13,9 +14,13 @@ async function main(): Promise<void> {
   const openClawConfigService = new OpenClawConfigService(
     serverConfig.openclawConfigPath,
   )
+  const sessionAttachmentStore = new SessionAttachmentStore(
+    serverConfig.openclawWorkspaceRoot,
+  )
   const streamBroker = new StreamBroker()
   const chatService = new ChatService(
     gatewayClient,
+    sessionAttachmentStore,
     streamBroker,
     serverConfig.defaultSessionKey,
   )

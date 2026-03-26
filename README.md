@@ -3,6 +3,7 @@
 ClawChat is a small chat UI and backend bridge built on top of the official OpenClaw Gateway.
 
 It uses:
+
 - OpenClaw from the official Docker image
 - a backend that owns Gateway pairing, auth, history, abort, and SSE fanout
 - a frontend chat UI that talks only to the backend
@@ -48,6 +49,7 @@ docker compose up --build
 ```
 
 App URLs:
+
 - Chat app: `http://localhost:4173`
 - Backend health: `http://localhost:3001/healthz`
 - Gateway health: `http://localhost:18789/healthz`

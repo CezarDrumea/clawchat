@@ -5,6 +5,7 @@ export type ResolvedTheme = 'dark' | 'light'
 export type ThemePreference = 'dark' | 'light' | 'system'
 
 export interface ChatMessage {
+  attachments?: SessionAttachment[]
   createdAt: string
   id: string
   role: ChatMessageRole
@@ -13,8 +14,18 @@ export interface ChatMessage {
   text: string
 }
 
+export interface SessionAttachment {
+  id: string
+  mimeType: string
+  name: string
+  sizeBytes: number
+  uploadedAt: string
+  workspacePath: string
+}
+
 export interface ChatSnapshot {
   activeRunIds: string[]
+  attachments: SessionAttachment[]
   gatewayConnected: boolean
   messages: ChatMessage[]
   sessionKey: string
@@ -32,6 +43,21 @@ export interface SendChatMessageResponse {
   sessionKey: string
   status: 'in_flight' | 'ok' | 'started'
   userMessage: ChatMessage
+}
+
+export interface SessionAttachmentListResponse {
+  attachments: SessionAttachment[]
+  sessionKey: string
+}
+
+export interface SessionAttachmentRemoveResponse
+  extends SessionAttachmentListResponse {
+  removedAttachmentId?: string
+}
+
+export interface SessionAttachmentUploadResponse
+  extends SessionAttachmentListResponse {
+  added: SessionAttachment[]
 }
 
 export interface AssistantStartedEvent {

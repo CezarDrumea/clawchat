@@ -10,6 +10,8 @@
     "probe": "node dist/gateway/index.js"
   },
   "dependencies": {
+    "@types/busboy": "^1.5.4",
+    "busboy": "^1.6.0",
     "json5": "^2.2.3",
     "ws": "^8.18.3"
   },

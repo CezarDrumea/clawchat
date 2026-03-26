@@ -5,8 +5,16 @@ import {
   type ServerResponse,
 } from 'node:http'
 
+import Busboy from 'busboy'
+
 import { OpenClawConfigService } from '../config/openclaw-config.js'
 import { ChatService, getErrorPayload } from '../sessions/chat-service.js'
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_SESSION_ATTACHMENT_BYTES,
+  MAX_SESSION_ATTACHMENTS,
+  type SessionAttachmentUpload,
+} from '../sessions/session-attachment-store.js'
 import { StreamBroker } from '../sse/stream-broker.js'
 
 const MAX_REQUEST_BODY_BYTES = 64 * 1024
@@ -63,6 +71,7 @@ async function handleRequest(
   response: ServerResponse,
 ): Promise<void> {
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
+  const attachmentMatch = /^\/api\/chat\/attachments\/([^/]+)$/.exec(url.pathname)
   const runLogsMatch = /^\/api\/chat\/runs\/([^/]+)\/logs$/.exec(url.pathname)
 
   try {
@@ -93,6 +102,18 @@ async function handleRequest(
       return
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/chat/attachments') {
+      const sessionKey =
+        url.searchParams.get('sessionKey')?.trim() || options.defaultSessionKey
+
+      writeJson(
+        response,
+        200,
+        await options.chatService.getSessionAttachments(sessionKey),
+      )
+      return
+    }
+
     if (request.method === 'POST' && url.pathname === '/api/chat/messages') {
       const body = await readJsonBody(request)
       const sessionKey =
@@ -117,6 +138,22 @@ async function handleRequest(
       return
     }
 
+    if (request.method === 'POST' && url.pathname === '/api/chat/attachments') {
+      const multipart = await readMultipartBody(request)
+      const sessionKey =
+        getString(multipart.fields.sessionKey)?.trim() || options.defaultSessionKey
+
+      writeJson(
+        response,
+        201,
+        await options.chatService.saveSessionAttachments({
+          sessionKey,
+          uploads: multipart.files,
+        }),
+      )
+      return
+    }
+
     if (request.method === 'POST' && url.pathname === '/api/chat/abort') {
       const body = await readJsonBody(request)
       const sessionKey =
@@ -126,6 +163,22 @@ async function handleRequest(
       })
 
       writeJson(response, 202, result)
+      return
+    }
+
+    if (request.method === 'DELETE' && attachmentMatch) {
+      const attachmentId = decodeURIComponent(attachmentMatch[1] ?? '').trim()
+      const sessionKey =
+        url.searchParams.get('sessionKey')?.trim() || options.defaultSessionKey
+
+      writeJson(
+        response,
+        200,
+        await options.chatService.removeSessionAttachment({
+          attachmentId,
+          sessionKey,
+        }),
+      )
       return
     }
 
@@ -206,6 +259,123 @@ async function readJsonBody(
   return parsed as Record<string, unknown>
 }
 
+async function readMultipartBody(
+  request: IncomingMessage,
+): Promise<{
+  fields: Record<string, string>
+  files: SessionAttachmentUpload[]
+}> {
+  const contentType = request.headers['content-type'] ?? ''
+
+  if (!contentType.toLowerCase().startsWith('multipart/form-data')) {
+    throw new Error('multipart/form-data is required')
+  }
+
+  return await new Promise((resolve, reject) => {
+    const busboy = Busboy({
+      headers: request.headers,
+      limits: {
+        fields: 10,
+        fileSize: MAX_ATTACHMENT_BYTES,
+        files: MAX_SESSION_ATTACHMENTS,
+        parts: MAX_SESSION_ATTACHMENTS + 10,
+      },
+    })
+    const fields: Record<string, string> = {}
+    const files: SessionAttachmentUpload[] = []
+    let aborted = false
+    let totalBytes = 0
+
+    function fail(error: Error): void {
+      if (aborted) {
+        return
+      }
+
+      aborted = true
+      reject(error)
+    }
+
+    busboy.on('field', (name, value) => {
+      if (aborted) {
+        return
+      }
+
+      fields[name] = value
+    })
+
+    busboy.on('file', (_fieldName, stream, info) => {
+      if (aborted) {
+        stream.resume()
+        return
+      }
+
+      if (!info.filename) {
+        stream.resume()
+        return
+      }
+
+      const chunks: Buffer[] = []
+      let fileTooLarge = false
+
+      stream.on('data', (chunk: Buffer) => {
+        totalBytes += chunk.byteLength
+
+        if (totalBytes > MAX_SESSION_ATTACHMENT_BYTES) {
+          fileTooLarge = true
+          fail(new Error('Total active attachment size exceeds 100 MB'))
+          return
+        }
+
+        chunks.push(chunk)
+      })
+
+      stream.on('limit', () => {
+        fileTooLarge = true
+        fail(new Error(`File "${info.filename}" exceeds the 25 MB file limit`))
+      })
+
+      stream.on('end', () => {
+        if (aborted || fileTooLarge) {
+          return
+        }
+
+        files.push({
+          buffer: Buffer.concat(chunks),
+          mimeType: info.mimeType,
+          name: info.filename,
+        })
+      })
+    })
+
+    busboy.on('filesLimit', () => {
+      fail(new Error(`A request can include at most ${MAX_SESSION_ATTACHMENTS} files`))
+    })
+    busboy.on('partsLimit', () => {
+      fail(new Error('Attachment form has too many parts'))
+    })
+    busboy.on('error', (error) => {
+      fail(error instanceof Error ? error : new Error(String(error)))
+    })
+    busboy.on('close', () => {
+      if (aborted) {
+        return
+      }
+
+      if (files.length === 0) {
+        fail(new Error('At least one file is required'))
+        return
+      }
+
+      resolve({
+        fields,
+        files,
+      })
+    })
+
+    request.pipe(busboy)
+  })
+}
+
 function writeJson(
   response: ServerResponse,
   statusCode: number,
@@ -255,6 +425,10 @@ function isBadRequestError(error: unknown): boolean {
   }
 
   return (
+    error.message.includes('at most') ||
+    error.message.includes('exceeds') ||
+    error.message.includes('invalid') ||
+    error.message.includes('multipart') ||
     error.message.includes('required') ||
     error.message.includes('must be') ||
     error.message.includes('too large')

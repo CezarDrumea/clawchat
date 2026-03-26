@@ -1,3 +1,6 @@
+import { resolveOpenClawWorkspaceRoot } from '../sessions/session-attachment-store.js'
+import { resolveOpenClawConfigPath } from './openclaw-config.js'
+
 const DEFAULT_GATEWAY_WS_URL = 'ws://openclaw-gateway:18789'
 const DEFAULT_GATEWAY_RECONNECT_DELAY_MS = 3000
 const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 10000
@@ -37,6 +40,7 @@ export interface GatewayConfig {
 export interface ServerConfig {
   defaultSessionKey: string
   openclawConfigPath: string
+  openclawWorkspaceRoot: string
   port: number
 }
 
@@ -83,6 +87,7 @@ export function readServerConfig(
     defaultSessionKey:
       env.DEFAULT_SESSION_KEY?.trim() || DEFAULT_SESSION_KEY,
     openclawConfigPath: resolveOpenClawConfigPath(env),
+    openclawWorkspaceRoot: resolveOpenClawWorkspaceRoot(env),
     port: parsePositiveInt(env.SERVER_PORT, DEFAULT_SERVER_PORT),
   }
 }
@@ -124,4 +129,3 @@ function requireNonEmptyString(
 
   return normalized
 }
-import { resolveOpenClawConfigPath } from './openclaw-config.js'

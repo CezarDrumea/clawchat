@@ -4,6 +4,16 @@ import {
   GatewayClient,
   GatewayResponseError,
 } from '../gateway/gateway-client.js'
+import {
+  extractInjectedAttachmentMessage,
+  injectAttachmentContext,
+  type SessionAttachment,
+  type SessionAttachmentRemoveResult,
+  SessionAttachmentStore,
+  type SessionAttachmentUpload,
+  type SessionAttachmentUploadResult,
+  stripInjectedAttachmentContext,
+} from './session-attachment-store.js'
 import { StreamBroker } from '../sse/stream-broker.js'
 
 export type ChatMessageRole = 'assistant' | 'user'
@@ -14,6 +24,7 @@ const MAX_RUN_LOG_ENTRIES = 40
 const SECRET_KEY_PATTERN = /(authorization|secret|signature|token|api[-_]?key)/i
 
 export interface ChatMessage {
+  attachments?: SessionAttachment[]
   createdAt: string
   id: string
   role: ChatMessageRole
@@ -24,6 +35,7 @@ export interface ChatMessage {
 
 export interface ChatSnapshot {
   activeRunIds: string[]
+  attachments: SessionAttachment[]
   gatewayConnected: boolean
   messages: ChatMessage[]
   sessionKey: string
@@ -105,6 +117,7 @@ export class ChatService {
 
   constructor(
     private readonly gatewayClient: GatewayClient,
+    private readonly sessionAttachmentStore: SessionAttachmentStore,
     private readonly streamBroker: StreamBroker,
     private readonly defaultSessionKey: string,
   ) {}
@@ -122,11 +135,31 @@ export class ChatService {
   async getSessionSnapshot(sessionKey: string | undefined): Promise<ChatSnapshot> {
     const normalizedSessionKey = this.normalizeSessionKey(sessionKey)
     const session = await this.ensureSessionHydrated(normalizedSessionKey)
+    const attachments = await this.sessionAttachmentStore.listAttachments(
+      normalizedSessionKey,
+    )
 
     return {
       activeRunIds: [...session.activeRuns.keys()],
+      attachments,
       gatewayConnected: this.gatewayClient.isConnected(),
       messages: session.messages.map((message) => ({ ...message })),
+      sessionKey: normalizedSessionKey,
+    }
+  }
+
+  async getSessionAttachments(
+    sessionKey: string | undefined,
+  ): Promise<{
+    attachments: SessionAttachment[]
+    sessionKey: string
+  }> {
+    const normalizedSessionKey = this.normalizeSessionKey(sessionKey)
+
+    return {
+      attachments: await this.sessionAttachmentStore.listAttachments(
+        normalizedSessionKey,
+      ),
       sessionKey: normalizedSessionKey,
     }
   }
@@ -156,9 +189,10 @@ export class ChatService {
     }
 
     const session = await this.ensureSessionHydrated(sessionKey)
+    const attachments = await this.sessionAttachmentStore.listAttachments(sessionKey)
     const ack = await this.gatewayClient.request<ChatSendAck>('chat.send', {
       idempotencyKey: randomUUID(),
-      message: text,
+      message: injectAttachmentContext(text, attachments),
       sessionKey,
     })
 
@@ -166,7 +200,7 @@ export class ChatService {
       throw new Error('Gateway returned an invalid chat.send response')
     }
 
-    const userMessage = createMessage('user', 'complete', text)
+    const userMessage = createMessage('user', 'complete', text, undefined, attachments)
     const assistantMessage = createMessage('assistant', 'streaming', '', ack.runId)
 
     session.messages = mergeMessages(session.messages, [userMessage, assistantMessage])
@@ -190,6 +224,27 @@ export class ChatService {
     this.streamBroker.publish(sessionKey, 'assistant.started', payload)
 
     return payload
+  }
+
+  async removeSessionAttachment(input: {
+    attachmentId: string
+    sessionKey?: string
+  }): Promise<SessionAttachmentRemoveResult> {
+    const sessionKey = this.normalizeSessionKey(input.sessionKey)
+
+    return this.sessionAttachmentStore.removeAttachment(
+      sessionKey,
+      input.attachmentId,
+    )
+  }
+
+  async saveSessionAttachments(input: {
+    sessionKey?: string
+    uploads: SessionAttachmentUpload[]
+  }): Promise<SessionAttachmentUploadResult> {
+    const sessionKey = this.normalizeSessionKey(input.sessionKey)
+
+    return this.sessionAttachmentStore.saveAttachments(sessionKey, input.uploads)
   }
 
   async abortSession(input: {
@@ -522,8 +577,13 @@ function createMessage(
   status: ChatMessageStatus,
   text: string,
   runId?: string,
+  attachments?: SessionAttachment[],
 ): ChatMessage {
   return {
+    attachments:
+      attachments && attachments.length > 0
+        ? attachments.map((attachment) => ({ ...attachment }))
+        : undefined,
     createdAt: new Date().toISOString(),
     id: randomUUID(),
     role,
@@ -747,18 +807,34 @@ function normalizeHistoryMessage(
     return null
   }
 
-  const text = extractMessageText(message.content)
+  const extractedText = extractMessageText(message.content)
 
-  if (!text) {
+  if (!extractedText) {
+    return null
+  }
+
+  const extractedMessage =
+    role === 'user'
+      ? extractInjectedAttachmentMessage(extractedText)
+      : {
+          attachments: [] as SessionAttachment[],
+          text: extractedText,
+        }
+
+  if (!extractedMessage.text) {
     return null
   }
 
   return {
+    attachments:
+      extractedMessage.attachments.length > 0
+        ? extractedMessage.attachments
+        : undefined,
     createdAt: new Date(message.timestamp ?? Date.now()).toISOString(),
     id: resolveHistoryMessageId(message, sessionKey),
     role,
     status: message.stopReason === 'abort' ? 'aborted' : 'complete',
-    text,
+    text: role === 'user' ? extractedMessage.text : extractedText,
   }
 }
 

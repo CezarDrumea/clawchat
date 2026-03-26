@@ -47,12 +47,14 @@ services:
       GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?OPENCLAW_GATEWAY_TOKEN is required}
       GATEWAY_RECONNECT_DELAY_MS: 3000
       OPENCLAW_CONFIG_PATH: /app/openclaw-config/openclaw.json
+      OPENCLAW_WORKSPACE_ROOT: /app/openclaw-workspace
       SERVER_PORT: ${SERVER_PORT:-3001}
       DEFAULT_SESSION_KEY: ${DEFAULT_SESSION_KEY:-main}
     ports:
       - "${SERVER_PORT:-3001}:3001"
     volumes:
       - ./openclaw/config:/app/openclaw-config
+      - ./openclaw/workspace:/app/openclaw-workspace
       - ./server/state:/app/state
     init: true
     restart: unless-stopped

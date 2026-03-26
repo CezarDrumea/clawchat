@@ -1,6 +1,9 @@
 import {
+  Fragment,
   startTransition,
+  type ChangeEvent,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useEffect,
   useEffectEvent,
@@ -11,7 +14,9 @@ import {
 
 import {
   abortChatSession,
+  removeChatAttachment,
   sendChatMessage,
+  uploadChatAttachments,
 } from '../../lib/api/chat.ts'
 import {
   getOpenClawConfig,
@@ -29,10 +34,12 @@ import type {
   OpenClawConfigSnapshot,
   OpenClawConfigValues,
   ResolvedTheme,
+  SessionAttachment,
   ThemePreference,
 } from './types.ts'
 
 const SESSION_KEY = 'main'
+const MAX_SESSION_ATTACHMENTS = 5
 const STARTER_PROMPTS = [
   'Summarize the current repo architecture in plain English.',
   'List the next implementation risks before the packaging step.',
@@ -66,6 +73,8 @@ export function ChatWorkbench({
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [isAborting, setIsAborting] = useState(false)
   const [isSending, setIsSending] = useState(false)
+  const [attachments, setAttachments] = useState<SessionAttachment[]>([])
+  const [attachmentError, setAttachmentError] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [configForm, setConfigForm] =
     useState<OpenClawConfigValues>(DEFAULT_CONFIG_VALUES)
@@ -75,7 +84,12 @@ export function ChatWorkbench({
   const [configNotice, setConfigNotice] = useState<string | null>(null)
   const [isConfigLoading, setIsConfigLoading] = useState(false)
   const [isConfigSaving, setIsConfigSaving] = useState(false)
+  const [isUploadingAttachments, setIsUploadingAttachments] = useState(false)
+  const [removingAttachmentIds, setRemovingAttachmentIds] = useState<string[]>(
+    [],
+  )
   const deferredMessages = useDeferredValue(messages)
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const configLoadPromiseRef = useRef<Promise<boolean> | null>(null)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
@@ -84,6 +98,7 @@ export function ChatWorkbench({
   const applySnapshot = useEffectEvent((snapshot: ChatSnapshot) => {
     startTransition(() => {
       setActiveRunIds(snapshot.activeRunIds)
+      setAttachments(snapshot.attachments ?? [])
       setConnectionState(snapshot.gatewayConnected ? 'live' : 'offline')
       setMessages(snapshot.messages)
     })
@@ -296,8 +311,66 @@ export function ChatWorkbench({
     void loadConfig()
   }
 
-  function focusComposer() {
-    composerRef.current?.focus()
+  async function handleAttachmentInput(
+    event: ChangeEvent<HTMLInputElement>,
+  ): Promise<void> {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+
+    if (files.length === 0 || isUploadingAttachments) {
+      return
+    }
+
+    if (attachments.length >= MAX_SESSION_ATTACHMENTS) {
+      setAttachmentError(`You can keep up to ${MAX_SESSION_ATTACHMENTS} files per session.`)
+      return
+    }
+
+    if (attachments.length + files.length > MAX_SESSION_ATTACHMENTS) {
+      setAttachmentError(
+        `This session already has ${attachments.length} files. Remove one before adding more.`,
+      )
+      return
+    }
+
+    setAttachmentError(null)
+    setIsUploadingAttachments(true)
+
+    try {
+      const response = await uploadChatAttachments({
+        files,
+        sessionKey: SESSION_KEY,
+      })
+      setAttachments(response.attachments)
+    } catch (error) {
+      setAttachmentError(
+        error instanceof Error ? error.message : 'Attachment upload failed',
+      )
+    } finally {
+      setIsUploadingAttachments(false)
+    }
+  }
+
+  function handleComposerKeyDown(
+    event: ReactKeyboardEvent<HTMLTextAreaElement>,
+  ): void {
+    if (
+      event.key !== 'Enter' ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.nativeEvent.isComposing ||
+      !draft.trim() ||
+      isSending ||
+      isAborting ||
+      hasActiveRun
+    ) {
+      return
+    }
+
+    event.preventDefault()
+    event.currentTarget.form?.requestSubmit()
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -339,6 +412,31 @@ export function ChatWorkbench({
       )
     } finally {
       setIsSending(false)
+    }
+  }
+
+  async function handleRemoveAttachment(attachmentId: string): Promise<void> {
+    if (removingAttachmentIds.includes(attachmentId)) {
+      return
+    }
+
+    setAttachmentError(null)
+    setRemovingAttachmentIds((currentIds) => [...currentIds, attachmentId])
+
+    try {
+      const response = await removeChatAttachment({
+        attachmentId,
+        sessionKey: SESSION_KEY,
+      })
+      setAttachments(response.attachments)
+    } catch (error) {
+      setAttachmentError(
+        error instanceof Error ? error.message : 'Attachment remove failed',
+      )
+    } finally {
+      setRemovingAttachmentIds((currentIds) =>
+        currentIds.filter((currentId) => currentId !== attachmentId),
+      )
     }
   }
 
@@ -470,9 +568,17 @@ export function ChatWorkbench({
                           {message.status}
                         </span>
                       </div>
-                      <p className="whitespace-pre-wrap text-sm leading-7 sm:text-[15px]">
-                        {message.text || (message.status === 'streaming' ? '…' : ' ')}
-                      </p>
+                      {message.attachments && message.attachments.length > 0 ? (
+                        <div className="mb-3 flex flex-wrap gap-2">
+                          <MessageAttachmentBadge
+                            attachments={message.attachments}
+                            isUser={message.role === 'user'}
+                          />
+                        </div>
+                      ) : null}
+                      <MessageText
+                        text={message.text || (message.status === 'streaming' ? '…' : ' ')}
+                      />
                     </article>
                   ))}
                 </div>
@@ -480,26 +586,70 @@ export function ChatWorkbench({
             </div>
 
             <form
-              className="shrink-0 rounded-[28px] border border-white/55 bg-white/68 p-3 shadow-[0_26px_65px_rgba(110,129,187,0.16)] backdrop-blur-2xl dark:border-white/10 dark:bg-slate-950/22 sm:p-4"
+              className="shrink-0 rounded-[28px] border border-white/55 bg-white/68 p-2.5 shadow-[0_26px_65px_rgba(110,129,187,0.16)] backdrop-blur-2xl dark:border-white/10 dark:bg-slate-950/22 sm:p-3"
               onSubmit={handleSubmit}
             >
-              <div className="flex flex-col gap-3 xl:flex-row xl:items-end">
+              <input
+                ref={attachmentInputRef}
+                multiple
+                className="hidden"
+                type="file"
+                onChange={(event) => {
+                  void handleAttachmentInput(event)
+                }}
+              />
+
+              {attachments.length > 0 ? (
+                <div className="mb-3 flex flex-wrap gap-2">
+                  {attachments.map((attachment) => {
+                    const isRemoving = removingAttachmentIds.includes(attachment.id)
+
+                    return (
+                      <AttachmentChip
+                        key={attachment.id}
+                        attachment={attachment}
+                        disabled={isRemoving}
+                        onRemove={() => {
+                          void handleRemoveAttachment(attachment.id)
+                        }}
+                      />
+                    )
+                  })}
+                </div>
+              ) : null}
+
+              <div className="flex flex-col gap-2.5 xl:flex-row xl:items-end">
+                <button
+                  type="button"
+                  className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-full border border-slate-900/10 bg-white/85 px-4 text-sm font-medium text-slate-700 transition hover:-translate-y-0.5 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10"
+                  disabled={
+                    isUploadingAttachments ||
+                    attachments.length >= MAX_SESSION_ATTACHMENTS
+                  }
+                  onClick={() => attachmentInputRef.current?.click()}
+                >
+                  <PaperclipIcon />
+                  {isUploadingAttachments
+                    ? 'Uploading…'
+                    : attachments.length >= MAX_SESSION_ATTACHMENTS
+                      ? '5 files added'
+                      : 'Add files'}
+                </button>
+
                 <label className="sr-only" htmlFor="message-draft">
                   Prompt
                 </label>
-                <div className="relative flex-1 rounded-[24px] border border-slate-900/10 bg-white/82 px-4 py-2.5 dark:border-white/10 dark:bg-white/5">
-                  <div className="pointer-events-none absolute left-4 top-3.5 hidden text-slate-400 sm:block dark:text-slate-500">
-                    <PlusIcon />
-                  </div>
+                <div className="relative flex-1 rounded-[24px] border border-slate-900/10 bg-white/82 px-4 py-2 dark:border-white/10 dark:bg-white/5">
                   <textarea
                     ref={composerRef}
                     id="message-draft"
                     name="message-draft"
                     value={draft}
                     onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={handleComposerKeyDown}
                     placeholder="Ask OpenClaw to inspect the repo, explain the last run, or draft the next step."
                     rows={3}
-                    className="w-full resize-none bg-transparent pl-0 text-sm leading-6 text-slate-900 outline-none placeholder:text-slate-400 sm:pl-10 dark:text-white dark:placeholder:text-slate-500"
+                    className="w-full resize-none bg-transparent text-sm leading-6 text-slate-900 outline-none placeholder:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
                   />
                 </div>
 
@@ -518,10 +668,19 @@ export function ChatWorkbench({
                 </button>
               </div>
 
-              {errorMessage ? (
-                <p className="mt-3 text-sm text-rose-600 dark:text-rose-300">
-                  {errorMessage}
-                </p>
+              {attachmentError || errorMessage ? (
+                <div className="mt-2 space-y-1">
+                  {attachmentError ? (
+                    <p className="text-sm text-rose-600 dark:text-rose-300">
+                      {attachmentError}
+                    </p>
+                  ) : null}
+                  {errorMessage ? (
+                    <p className="text-sm text-rose-600 dark:text-rose-300">
+                      {errorMessage}
+                    </p>
+                  ) : null}
+                </div>
               ) : null}
             </form>
           </div>
@@ -636,28 +795,6 @@ export function ChatWorkbench({
                   value={hasActiveRun ? String(activeRunIds.length) : '0'}
                 />
               </dl>
-          </section>
-
-          <section className="min-w-0 overflow-hidden rounded-[26px] border border-white/50 bg-white/76 p-4 dark:border-white/10 dark:bg-white/6">
-              <p className="text-[0.68rem] font-medium uppercase tracking-[0.3em] text-slate-500 dark:text-slate-400">
-                Quick starts
-              </p>
-              <div className="mt-3 grid gap-2">
-                {STARTER_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="rounded-[20px] border border-slate-900/10 bg-white/80 px-4 py-3 text-left text-sm text-slate-700 transition hover:-translate-y-0.5 hover:bg-white dark:border-white/10 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10"
-                    onClick={() => {
-                      setDraft(prompt)
-                      focusComposer()
-                      setIsSettingsOpen(false)
-                    }}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
           </section>
 
           <section className="min-w-0 overflow-hidden rounded-[28px] border border-white/50 bg-white/78 p-4 shadow-[0_24px_60px_rgba(160,176,216,0.16)] dark:border-white/10 dark:bg-white/7">
@@ -925,6 +1062,109 @@ function InfoRow({ label, value }: { label: string; value: string }) {
   )
 }
 
+function AttachmentChip({
+  attachment,
+  disabled,
+  onRemove,
+}: {
+  attachment: SessionAttachment
+  disabled: boolean
+  onRemove: () => void
+}) {
+  return (
+    <div
+      className="inline-flex max-w-full items-center gap-3 rounded-full border border-slate-900/10 bg-white/84 px-3 py-2 text-slate-700 shadow-[0_10px_26px_rgba(148,163,184,0.14)] dark:border-white/10 dark:bg-white/6 dark:text-slate-100"
+      title={attachment.workspacePath}
+    >
+      <FileIcon />
+      <div className="min-w-0">
+        <p className="truncate text-sm font-medium">{attachment.name}</p>
+        <p className="text-[0.68rem] text-slate-500 dark:text-slate-400">
+          {formatFileSize(attachment.sizeBytes)}
+        </p>
+      </div>
+      <button
+        type="button"
+        aria-label={`Remove ${attachment.name}`}
+        className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-slate-900/10 bg-white/85 text-slate-500 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10"
+        disabled={disabled}
+        onClick={onRemove}
+      >
+        <ChipRemoveIcon />
+      </button>
+    </div>
+  )
+}
+
+function MessageAttachmentBadge({
+  attachments,
+  isUser,
+}: {
+  attachments: SessionAttachment[]
+  isUser: boolean
+}) {
+  const names = attachments.map((attachment) => attachment.name)
+  const summary =
+    attachments.length === 1
+      ? names[0]
+      : `${attachments.length} files: ${names.slice(0, 2).join(', ')}${
+          attachments.length > 2 ? ', …' : ''
+        }`
+
+  return (
+    <span
+      className={`inline-flex max-w-full items-center gap-2 rounded-full px-3 py-1.5 text-[0.72rem] font-medium ${
+        isUser
+          ? 'bg-white/12 text-white/80 dark:bg-slate-900/10 dark:text-slate-500'
+          : 'bg-slate-900/6 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+      }`}
+      title={names.join(', ')}
+    >
+      <PaperclipIcon />
+      <span className="truncate">{summary}</span>
+    </span>
+  )
+}
+
+function MessageText({ text }: { text: string }) {
+  const blocks = text.split(/\n{2,}/)
+
+  return (
+    <div className="space-y-4 text-sm leading-7 sm:text-[15px]">
+      {blocks.map((block, blockIndex) => {
+        const lines = block.split('\n')
+        const listItems = lines.map((line) => {
+          const match = /^\s*[-*]\s+(.+)$/.exec(line)
+          return match?.[1] ?? null
+        })
+
+        if (listItems.every(Boolean)) {
+          return (
+            <ul key={`list-${blockIndex}`} className="list-disc space-y-1 pl-6">
+              {listItems.map((item, itemIndex) => (
+                <li key={`item-${blockIndex}-${itemIndex}`}>
+                  {renderInlineMarkdown(item ?? '')}
+                </li>
+              ))}
+            </ul>
+          )
+        }
+
+        return (
+          <p key={`paragraph-${blockIndex}`} className="whitespace-pre-wrap">
+            {lines.map((line, lineIndex) => (
+              <Fragment key={`line-${blockIndex}-${lineIndex}`}>
+                {renderInlineMarkdown(line)}
+                {lineIndex < lines.length - 1 ? <br /> : null}
+              </Fragment>
+            ))}
+          </p>
+        )
+      })}
+    </div>
+  )
+}
+
 function StatusDot({ state }: { state: ChatConnectionState }) {
   return (
     <span
@@ -972,6 +1212,50 @@ function formatTime(createdAt: string): string {
     hour: 'numeric',
     minute: '2-digit',
   }).format(new Date(createdAt))
+}
+
+function formatFileSize(sizeBytes: number): string {
+  if (sizeBytes < 1024) {
+    return `${sizeBytes} B`
+  }
+
+  if (sizeBytes < 1024 * 1024) {
+    return `${(sizeBytes / 1024).toFixed(1)} KB`
+  }
+
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const nodes: ReactNode[] = []
+  const pattern = /\*\*(.+?)\*\*/g
+  let lastIndex = 0
+  let matchIndex = 0
+
+  for (const match of text.matchAll(pattern)) {
+    const matchStart = match.index ?? 0
+    const matchText = match[0] ?? ''
+    const boldText = match[1] ?? ''
+
+    if (matchStart > lastIndex) {
+      nodes.push(text.slice(lastIndex, matchStart))
+    }
+
+    nodes.push(
+      <strong key={`bold-${matchIndex}`} className="font-semibold">
+        {boldText}
+      </strong>,
+    )
+
+    lastIndex = matchStart + matchText.length
+    matchIndex += 1
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex))
+  }
+
+  return nodes.length > 0 ? nodes : [text]
 }
 
 function mergeMessages(
@@ -1089,10 +1373,48 @@ function MoonIcon() {
   )
 }
 
-function PlusIcon() {
+function PaperclipIcon() {
   return (
-    <svg aria-hidden="true" className="size-5" viewBox="0 0 24 24" fill="none">
-      <path d="M12 5v14M5 12h14" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 24 24" fill="none">
+      <path
+        d="M8.5 12.5 15 6a3 3 0 1 1 4.24 4.24l-9.2 9.2a5 5 0 0 1-7.07-7.07l9.2-9.2"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.6"
+      />
+    </svg>
+  )
+}
+
+function FileIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 24 24" fill="none">
+      <path
+        d="M8 3.75h5.5L19.25 9.5v10.75A1.5 1.5 0 0 1 17.75 21h-9.5a1.5 1.5 0 0 1-1.5-1.5v-14A1.75 1.75 0 0 1 8.5 3.75Z"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M13.5 3.75V9.5h5.75"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+    </svg>
+  )
+}
+
+function ChipRemoveIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3.5" viewBox="0 0 24 24" fill="none">
+      <path
+        d="M8 8 16 16M16 8 8 16"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.6"
+      />
     </svg>
   )
 }
