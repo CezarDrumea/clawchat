@@ -88,7 +88,7 @@ docker compose logs -f server
 curl http://127.0.0.1:3001/healthz
 ```
 
-## Day 4 Features
+## Session Features
 
 - Reload correctness: transcript history is reloaded from `chat.history`
 - Stop control: active runs can be stopped through `chat.abort`
