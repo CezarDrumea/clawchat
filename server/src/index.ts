@@ -1,4 +1,5 @@
 import { readGatewayConfig, readServerConfig } from './config/env.js'
+import { OpenClawConfigService } from './config/openclaw-config.js'
 import { GatewayClient } from './gateway/gateway-client.js'
 import { startHttpServer } from './routes/http-server.js'
 import { ChatService } from './sessions/chat-service.js'
@@ -9,6 +10,9 @@ async function main(): Promise<void> {
   const serverConfig = readServerConfig()
 
   const gatewayClient = new GatewayClient(gatewayConfig)
+  const openClawConfigService = new OpenClawConfigService(
+    serverConfig.openclawConfigPath,
+  )
   const streamBroker = new StreamBroker()
   const chatService = new ChatService(
     gatewayClient,
@@ -22,6 +26,7 @@ async function main(): Promise<void> {
   const httpServer = await startHttpServer({
     chatService,
     defaultSessionKey: serverConfig.defaultSessionKey,
+    openClawConfigService,
     port: serverConfig.port,
     streamBroker,
   })

@@ -10,6 +10,7 @@
     "probe": "node dist/gateway/index.js"
   },
   "dependencies": {
+    "json5": "^2.2.3",
     "ws": "^8.18.3"
   },
   "devDependencies": {

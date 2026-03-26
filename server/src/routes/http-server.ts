@@ -5,6 +5,7 @@ import {
   type ServerResponse,
 } from 'node:http'
 
+import { OpenClawConfigService } from '../config/openclaw-config.js'
 import { ChatService, getErrorPayload } from '../sessions/chat-service.js'
 import { StreamBroker } from '../sse/stream-broker.js'
 
@@ -13,6 +14,7 @@ const MAX_REQUEST_BODY_BYTES = 64 * 1024
 export interface HttpServerOptions {
   chatService: ChatService
   defaultSessionKey: string
+  openClawConfigService: OpenClawConfigService
   port: number
   streamBroker: StreamBroker
 }
@@ -72,6 +74,11 @@ async function handleRequest(
       return
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/openclaw/config') {
+      writeJson(response, 200, await options.openClawConfigService.getConfig())
+      return
+    }
+
     if (request.method === 'GET' && url.pathname === '/api/chat/stream') {
       const sessionKey =
         url.searchParams.get('sessionKey')?.trim() || options.defaultSessionKey
@@ -119,6 +126,18 @@ async function handleRequest(
       })
 
       writeJson(response, 202, result)
+      return
+    }
+
+    if (request.method === 'PUT' && url.pathname === '/api/openclaw/config') {
+      const body = await readJsonBody(request)
+      const result = await options.openClawConfigService.updateConfig({
+        agentsWorkspace: getString(body.agentsWorkspace)?.trim(),
+        controlUiAllowedOrigins: readStringList(body.controlUiAllowedOrigins),
+        gatewayMode: getString(body.gatewayMode)?.trim(),
+      })
+
+      writeJson(response, 200, result)
       return
     }
 
@@ -215,6 +234,19 @@ function readPositiveInt(value: string | null): number | undefined {
 
   const parsed = Number.parseInt(value, 10)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+}
+
+function readStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+
+  const normalized = value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean)
+
+  return normalized.length > 0 ? normalized : []
 }
 
 function isBadRequestError(error: unknown): boolean {

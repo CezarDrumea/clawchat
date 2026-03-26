@@ -1,6 +1,8 @@
 export type ChatConnectionState = 'connecting' | 'live' | 'offline'
 export type ChatMessageRole = 'assistant' | 'user'
 export type ChatMessageStatus = 'aborted' | 'complete' | 'error' | 'streaming'
+export type ResolvedTheme = 'dark' | 'light'
+export type ThemePreference = 'dark' | 'light' | 'system'
 
 export interface ChatMessage {
   createdAt: string
@@ -70,4 +72,17 @@ export interface AssistantAbortedEvent {
   sessionKey: string
   stopReason?: string
   text: string
+}
+
+export interface OpenClawConfigValues {
+  agentsWorkspace: string
+  controlUiAllowedOrigins: string[]
+  gatewayMode: string
+}
+
+export interface OpenClawConfigSnapshot {
+  configPath: string
+  raw: string
+  restartRequired: true
+  values: OpenClawConfigValues
 }

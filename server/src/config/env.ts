@@ -36,6 +36,7 @@ export interface GatewayConfig {
 
 export interface ServerConfig {
   defaultSessionKey: string
+  openclawConfigPath: string
   port: number
 }
 
@@ -81,6 +82,7 @@ export function readServerConfig(
   return {
     defaultSessionKey:
       env.DEFAULT_SESSION_KEY?.trim() || DEFAULT_SESSION_KEY,
+    openclawConfigPath: resolveOpenClawConfigPath(env),
     port: parsePositiveInt(env.SERVER_PORT, DEFAULT_SERVER_PORT),
   }
 }
@@ -122,3 +124,4 @@ function requireNonEmptyString(
 
   return normalized
 }
+import { resolveOpenClawConfigPath } from './openclaw-config.js'
