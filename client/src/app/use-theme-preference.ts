@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import type {
   ResolvedTheme,
   ThemePreference,
-} from '../features/chat/types.ts'
+} from '../types/index.ts'
 
 const STORAGE_KEY = 'clawchat-theme-preference'
 

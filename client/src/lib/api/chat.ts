@@ -4,7 +4,8 @@ import type {
   SessionAttachmentListResponse,
   SessionAttachmentRemoveResponse,
   SessionAttachmentUploadResponse,
-} from '../../features/chat/types.ts'
+} from '../../types/index.ts'
+import { readApiPayload } from './http.ts'
 
 export async function sendChatMessage(input: {
   sessionKey: string
@@ -18,16 +19,10 @@ export async function sendChatMessage(input: {
     method: 'POST',
   })
 
-  const payload = (await response.json()) as {
-    error?: {
-      code?: string
-      message: string
-    }
-  } & Partial<SendChatMessageResponse>
-
-  if (!response.ok) {
-    throw new Error(payload.error?.message ?? 'Message send failed')
-  }
+  const payload = await readApiPayload<Partial<SendChatMessageResponse>>(
+    response,
+    'Message send failed',
+  )
 
   if (
     !payload.userMessage ||
@@ -53,16 +48,10 @@ export async function abortChatSession(input: {
     method: 'POST',
   })
 
-  const payload = (await response.json()) as {
-    error?: {
-      code?: string
-      message: string
-    }
-  } & Partial<AbortChatResponse>
-
-  if (!response.ok) {
-    throw new Error(payload.error?.message ?? 'Abort failed')
-  }
+  const payload = await readApiPayload<Partial<AbortChatResponse>>(
+    response,
+    'Abort failed',
+  )
 
   if (
     !Array.isArray(payload.runIds) ||
@@ -133,16 +122,7 @@ async function readAttachmentPayload<T extends {
   attachments?: unknown
   sessionKey?: unknown
 }>(response: Response, fallbackMessage: string): Promise<T> {
-  const payload = (await response.json()) as {
-    error?: {
-      code?: string
-      message: string
-    }
-  } & T
-
-  if (!response.ok) {
-    throw new Error(payload.error?.message ?? fallbackMessage)
-  }
+  const payload = await readApiPayload<T>(response, fallbackMessage)
 
   if (
     !Array.isArray(payload.attachments) ||

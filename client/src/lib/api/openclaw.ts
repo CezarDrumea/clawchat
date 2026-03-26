@@ -1,19 +1,15 @@
 import type {
   OpenClawConfigSnapshot,
   OpenClawConfigValues,
-} from '../../features/chat/types.ts'
+} from '../../types/index.ts'
+import { readApiPayload } from './http.ts'
 
 export async function getOpenClawConfig(): Promise<OpenClawConfigSnapshot> {
   const response = await fetch('/api/openclaw/config')
-  const payload = (await response.json()) as {
-    error?: {
-      message: string
-    }
-  } & Partial<OpenClawConfigSnapshot>
-
-  if (!response.ok) {
-    throw new Error(payload.error?.message ?? 'Config load failed')
-  }
+  const payload = await readApiPayload<Partial<OpenClawConfigSnapshot>>(
+    response,
+    'Config load failed',
+  )
 
   assertConfigSnapshot(payload)
   return payload
@@ -30,15 +26,10 @@ export async function updateOpenClawConfig(
     method: 'PUT',
   })
 
-  const payload = (await response.json()) as {
-    error?: {
-      message: string
-    }
-  } & Partial<OpenClawConfigSnapshot>
-
-  if (!response.ok) {
-    throw new Error(payload.error?.message ?? 'Config save failed')
-  }
+  const payload = await readApiPayload<Partial<OpenClawConfigSnapshot>>(
+    response,
+    'Config save failed',
+  )
 
   assertConfigSnapshot(payload)
   return payload
