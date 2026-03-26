@@ -15,10 +15,8 @@ dist-ssr
 
 openclaw/config/*
 !openclaw/config/openclaw.json
-openclaw/workspace/*
-!openclaw/workspace/.gitkeep
-server/state/*
-!server/state/.gitkeep
+openclaw/workspace/
+server/state/
 
 # Editor directories and files
 .vscode/*
